@@ -1,0 +1,8 @@
+{
+  "name": "LBF Hash",
+  "exe": "lbfhash",
+  "package": "lbf-hash",
+  "shellextPackage": "lbf-hash-shell",
+  "shellextDll": "lbfhash_shell",
+  "wingetId": "LBF-Tools.Hash"
+}

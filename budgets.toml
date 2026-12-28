@@ -1,0 +1,5 @@
+# Performance budgets (implementation plan §6). Checked by `lbf-bench run --budgets budgets.toml`.
+[startup]
+cold_start_ms = 50      # process start → first visible window
+idle_private_mb = 4.0   # private bytes after 5 s idle
+exe_size_mb = 1.5

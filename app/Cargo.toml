@@ -1,0 +1,33 @@
+[package]
+name = "lbf-hash"
+description = "LBF Hash — fast checksums for Windows: Explorer tab, verifier, checksum files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "lbfhash"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+lbf-win = { workspace = true }
+lbf-core = { workspace = true }
+lbf-i18n = { workspace = true }
+lbf-ui = { workspace = true }
+lbf-digest = { workspace = true }
+lbf-shell = { workspace = true }
+lbf-text = { workspace = true }
+serde = { workspace = true }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-core = { workspace = true }
+
+[build-dependencies]
+lbf-build = { workspace = true }
