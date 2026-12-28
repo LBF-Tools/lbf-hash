@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-28
 
 - First version of LBF Hash.
 - Hash files and folders with CRC32, MD5, SHA-1, SHA-256, SHA-512, BLAKE3 and XXH3 in one read pass (parallel per algorithm).
