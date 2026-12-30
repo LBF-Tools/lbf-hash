@@ -23,7 +23,7 @@ status-error = Error: { $msg }
 status-progress = Hashing { $done } of { $total } — { $file }
 status-finished = { $count ->
     [one] 1 file hashed
-   *[other] { $count } files hashed
+   *[other] { $shown } files hashed
 }
 status-verify-summary = Verified { $total }: { $ok } OK, { $bad } failed, { $missing } missing
 dialog-add-files = Add files to hash
@@ -33,9 +33,18 @@ dialog-save = Save checksum file
 filter-checksums = Checksum files
 filter-all = All files
 saved-file = Saved { $path }
+saved-without = { $count ->
+    [one] 1 file without a result is not in it
+   *[other] { $shown } files without a result are not in it
+}
+no-checksums = No checksums found in { $file }
+folders-unread = { $count ->
+    [one] 1 folder could not be read
+   *[other] { $shown } folders could not be read
+}
 copied = Copied { $count ->
     [one] 1 line
-   *[other] { $count } lines
+   *[other] { $shown } lines
 }
 nothing-to-copy = Nothing to copy yet.
 nothing-to-save = Hash some files first.

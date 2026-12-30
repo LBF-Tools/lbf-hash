@@ -7,7 +7,7 @@ use crate::worker::{self, Job, JobResult, MSG_BATCH_DONE, MSG_PROGRESS, MSG_RESU
 use crate::{TOOL, WINDOW_CLASS, integration};
 use lbf_core::{AppPaths, CommonSettings, ThemePref, settings as cfg};
 use lbf_digest::{Algorithm, ChecksumEntry, ChecksumFormat, Digest, checksum_file, normalize_hex};
-use lbf_i18n::{Arg, format_size, num, tr, tr_args};
+use lbf_i18n::{Arg, count, format_size, num, tr, tr_args};
 use lbf_ui::dialogs::{self, Icon};
 use lbf_ui::font::FontKind;
 use lbf_ui::layout::Rect;
@@ -15,10 +15,13 @@ use lbf_ui::listview::Align;
 use lbf_ui::theme::TextColor;
 use lbf_ui::window::{self, Placement, WindowSpec};
 use lbf_ui::{Accel, Ctl, EditOpts, Flow, Handler, ListView, NMHDR, Win};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Controls::{LVN_KEYDOWN, NM_CUSTOMDRAW, NM_DBLCLK, NMLVKEYDOWN};
+use windows::Win32::UI::Controls::{
+    CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDDS_SUBITEM, CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW, CDRF_NOTIFYSUBITEMDRAW, LVN_GETDISPINFOW, LVN_KEYDOWN,
+    NM_CUSTOMDRAW, NM_DBLCLK, NMLVCUSTOMDRAW, NMLVKEYDOWN,
+};
 
 const ID_ADD_FILES: u16 = 100;
 const ID_ADD_FOLDER: u16 = 101;
@@ -50,6 +53,10 @@ const COL_NAME: i32 = 0;
 const COL_SIZE: i32 = 1;
 const COL_STATUS: i32 = 2;
 const COL_FIRST_ALGO: i32 = 3;
+
+/// Results only mark the window as out of date; it is redrawn at most this often (thousands of files a second).
+const TIMER_REDRAW: usize = 1;
+const REDRAW_MS: u32 = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
@@ -94,12 +101,38 @@ struct App {
     worker: Option<Worker>,
     generation: u64,
     batch_total: usize,
+    /// Files of the batch that are finished, and the one in work.
+    batch_done: usize,
+    now: Option<Progress>,
+    /// Something changed since the last redraw.
+    dirty: bool,
+    /// Folders that could not be read.
+    unread: usize,
+    /// The hash in the compare box was found in this row.
+    match_row: Option<usize>,
     initial_args: Vec<String>,
 }
 
 pub fn run(paths: AppPaths, common: CommonSettings, args: Vec<String>) {
     let settings: Settings = cfg::load(&paths.settings_file());
-    let app = App { paths, common, settings, ui: None, rows: vec![], queue: VecDeque::new(), worker: None, generation: 0, batch_total: 0, initial_args: args };
+    let app = App {
+        paths,
+        common,
+        settings,
+        ui: None,
+        rows: vec![],
+        queue: VecDeque::new(),
+        worker: None,
+        generation: 0,
+        batch_total: 0,
+        batch_done: 0,
+        now: None,
+        dirty: false,
+        unread: 0,
+        match_row: None,
+        initial_args: args,
+    };
+
     let spec = WindowSpec {
         class: WINDOW_CLASS.into(),
         title: tr("app-title"),
@@ -127,6 +160,11 @@ pub fn run(paths: AppPaths, common: CommonSettings, args: Vec<String>) {
         ],
     );
     lbf_ui::run();
+}
+
+/// A count for a text with a singular: `count` chooses the form, `shown` has separators.
+fn counted(n: usize) -> [(&'static str, Arg); 2] {
+    [("count", Arg::from(n)), ("shown", Arg::Str(count(n as u64)))]
 }
 
 impl App {
@@ -169,28 +207,22 @@ impl App {
         }
     }
 
-    fn render_row(&self, i: usize) {
-        let ui = self.ui();
-        let r = &self.rows[i];
-        let row = i as i32;
-        let (st, color) = Self::status_text(&r.status);
-        ui.list.set_cell(row, COL_NAME, &lbf_i18n::ltr(&r.display));
-        ui.list.set_cell(row, COL_SIZE, &r.size.map(format_size).unwrap_or_default());
-        ui.list.set_cell(row, COL_STATUS, &st);
-        for (c, a) in self.algos().iter().enumerate() {
-            let v = r.digests.iter().find(|d| d.algorithm == *a).map(|d| self.fmt_hex(&d.hex)).unwrap_or_default();
-            ui.list.set_cell(row, COL_FIRST_ALGO + c as i32, &lbf_i18n::ltr(&v));
+    fn cell(&self, row: usize, col: i32) -> String {
+        let Some(r) = self.rows.get(row) else { return String::new() };
+        match col {
+            COL_NAME => lbf_i18n::ltr(&r.display),
+            COL_SIZE => r.size.map(format_size).unwrap_or_default(),
+            COL_STATUS => Self::status_text(&r.status).0,
+            c => {
+                let algo = self.algos().get((c - COL_FIRST_ALGO) as usize).copied();
+                r.digests.iter().find(|d| Some(d.algorithm) == algo).map(|d| lbf_i18n::ltr(&self.fmt_hex(&d.hex))).unwrap_or_default()
+            }
         }
-        ui.list.set_row_color(row, color);
     }
 
-    fn render_all(&self) {
-        let ui = self.ui();
-        ui.list.clear();
-        for (i, r) in self.rows.iter().enumerate() {
-            ui.list.push_row(&[&r.display]);
-            self.render_row(i);
-        }
+    /// Shows the rows as they are now (the list asks for visible cells only).
+    fn show_rows(&self) {
+        self.ui().list.set_item_count(self.rows.len());
     }
 
     fn display_name(p: &Path) -> String {
@@ -201,43 +233,47 @@ impl App {
         let mut files = Vec::new();
         for p in items {
             if p.is_dir() {
-                worker::walk(&p, &mut files);
+                self.unread += worker::walk(&p, &mut files);
             } else {
-                files.push(p);
+                let size = std::fs::metadata(&p).ok().map(|m| m.len());
+                files.push((p, size));
             }
         }
-        for p in files {
-            if self.rows.iter().any(|r| r.path == p && r.expected.is_none()) {
-                continue;
+        let mut known: HashSet<PathBuf> = self.rows.iter().filter(|r| r.expected.is_none()).map(|r| r.path.clone()).collect();
+        for (path, size) in files {
+            if known.insert(path.clone()) {
+                self.queue.push_back(self.rows.len());
+                self.rows.push(Row { display: Self::display_name(&path), path, size, status: Status::Queued, digests: vec![], expected: None });
             }
-            let size = std::fs::metadata(&p).ok().map(|m| m.len());
-            self.rows.push(Row { display: Self::display_name(&p), path: p, size, status: Status::Queued, digests: vec![], expected: None });
-            let i = self.rows.len() - 1;
-            self.ui().list.push_row(&[&self.rows[i].display]);
-            self.render_row(i);
-            self.queue.push_back(i);
         }
+        self.show_rows();
         self.pump(w);
     }
 
     fn verify_file(&mut self, w: Win, file: &Path) {
+        let shown = lbf_i18n::ltr(&file.display().to_string());
         let entries = match load_sums(file) {
             Ok(e) => e,
             Err(e) => {
-                dialogs::message(Some(w.hwnd), &format!("{}\n{e}", file.display()), &tr("error"), Icon::Error);
+                dialogs::message(Some(w.hwnd), &format!("{shown}\n{e}"), &tr("error"), Icon::Error);
                 return;
             }
         };
+        if entries.is_empty() {
+            // Without a word it would look as if everything were fine.
+            let ui = self.ui();
+            ui.status.set_text(&tr_args("no-checksums", &[("file", Arg::from(shown))]));
+            ui.status.set_color(Some(TextColor::Bad));
+            return;
+        }
         let base = file.parent().unwrap_or(Path::new(".")).to_path_buf();
         for e in entries {
-            let p = resolve(&base, &e.path);
-            let size = std::fs::metadata(&p).ok().map(|m| m.len());
-            self.rows.push(Row { display: e.path.clone(), path: p, size, status: Status::Queued, digests: vec![], expected: Some((e.algorithm, e.hex)) });
-            let i = self.rows.len() - 1;
-            self.ui().list.push_row(&[&self.rows[i].display]);
-            self.render_row(i);
-            self.queue.push_back(i);
+            let path = resolve(&base, &e.path);
+            let size = std::fs::metadata(&path).ok().map(|m| m.len());
+            self.queue.push_back(self.rows.len());
+            self.rows.push(Row { display: e.path, path, size, status: Status::Queued, digests: vec![], expected: Some((e.algorithm, e.hex)) });
         }
+        self.show_rows();
         self.pump(w);
     }
 
@@ -265,7 +301,9 @@ impl App {
                 Job { row, path: r.path.clone(), algos }
             })
             .collect();
-        self.batch_total = jobs.len();
+        (self.batch_total, self.batch_done, self.now) = (jobs.len(), 0, None);
+        self.dirty = true;
+        w.set_timer(TIMER_REDRAW, REDRAW_MS);
         self.ui().progress.set_progress(0);
         self.ui().progress.show(true);
         self.worker = Some(Worker::start(w.handle(), self.generation, jobs));
@@ -282,8 +320,9 @@ impl App {
             r.status = Status::Queued;
             self.queue.push_back(i);
         }
+        self.match_row = None;
         self.rebuild_columns(w);
-        self.render_all();
+        self.show_rows();
         self.pump(w);
     }
 
@@ -293,15 +332,29 @@ impl App {
         }
         let pct = (p.file_done * 100).checked_div(p.file_total).unwrap_or(0) as u32;
         self.rows[p.row].status = Status::Hashing(pct);
-        self.render_row(p.row);
+        self.now = Some(p);
+        self.dirty = true;
+    }
+
+    /// Brings list, progress bar and status line up to date.
+    fn redraw(&mut self) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        self.show_rows();
+        if self.worker.is_none() {
+            return;
+        }
         let ui = self.ui();
-        let overall = if p.count > 0 { ((p.index as u64 * 1000 + pct as u64 * 10) / p.count as u64) as u32 } else { 0 };
-        ui.progress.set_progress(overall);
-        ui.status.set_text(&tr_args(
-            "status-progress",
-            &[("done", Arg::Str(num(p.index + 1))), ("total", Arg::Str(num(p.count))), ("file", Arg::from(self.rows[p.row].display.clone()))],
-        ));
-        ui.status.set_color(None);
+        let part = self.now.as_ref().filter(|p| p.index >= self.batch_done).and_then(|p| (p.file_done * 1000).checked_div(p.file_total)).unwrap_or(0);
+        ui.progress.set_progress(((self.batch_done as u64 * 1000 + part) / self.batch_total.max(1) as u64) as u32);
+        if let Some(row) = self.now.as_ref().and_then(|p| self.rows.get(p.row)) {
+            let done = (self.batch_done + 1).min(self.batch_total);
+            let args =
+                [("done", Arg::Str(count(done as u64))), ("total", Arg::Str(count(self.batch_total as u64))), ("file", Arg::from(lbf_i18n::ltr(&row.display)))];
+            ui.status.set_text(&tr_args("status-progress", &args));
+            ui.status.set_color(None);
+        }
     }
 
     fn on_result(&mut self, r: JobResult) {
@@ -323,56 +376,84 @@ impl App {
             Err(_) if r.missing => row.status = Status::Missing,
             Err(e) => row.status = Status::Error(e),
         }
-        self.render_row(r.row);
-        self.update_compare();
+        self.batch_done += 1;
+        self.dirty = true;
+        // Comparing all rows after each of thousands of files would take longer than hashing them.
+        if self.match_row.is_none() {
+            self.compare_row(r.row);
+        }
     }
 
     fn on_batch_done(&mut self, w: Win, generation: u64) {
         if generation != self.generation {
             return;
         }
+        self.dirty = true;
+        self.redraw();
         self.worker = None;
-        self.ui().progress.set_progress(1000);
+        w.kill_timer(TIMER_REDRAW);
         let verified: Vec<&Row> = self.rows.iter().filter(|r| r.expected.is_some()).collect();
         let (text, color) = if verified.is_empty() {
-            (tr_args("status-finished", &[("count", Arg::from(self.batch_total))]), None)
+            (tr_args("status-finished", &counted(self.batch_total)), None)
         } else {
             let ok = verified.iter().filter(|r| r.status == Status::Ok).count();
             let missing = verified.iter().filter(|r| r.status == Status::Missing).count();
             let bad = verified.len() - ok - missing;
             let summary = tr_args(
                 "status-verify-summary",
-                &[("total", Arg::Str(num(verified.len()))), ("ok", Arg::Str(num(ok))), ("bad", Arg::Str(num(bad))), ("missing", Arg::Str(num(missing)))],
+                &[
+                    ("total", Arg::Str(count(verified.len() as u64))),
+                    ("ok", Arg::Str(count(ok as u64))),
+                    ("bad", Arg::Str(count(bad as u64))),
+                    ("missing", Arg::Str(count(missing as u64))),
+                ],
             );
             (summary, Some(if bad + missing == 0 { TextColor::Ok } else { TextColor::Bad }))
         };
+        let (mut text, mut color) = (text, color);
+        if self.unread > 0 {
+            text = format!("{text} · {}", tr_args("folders-unread", &counted(self.unread)));
+            color = Some(TextColor::Bad);
+        }
         let ui = self.ui();
         ui.status.set_text(&text);
         ui.status.set_color(color);
         ui.progress.show(false);
+        self.update_compare();
         self.pump(w);
     }
 
-    fn update_compare(&self) {
+    /// Looks for the hash of the compare box in one row.
+    fn compare_row(&mut self, i: usize) -> bool {
+        let ui = self.ui();
+        let Some(hex) = normalize_hex(&ui.compare.text()) else { return false };
+        let r = &self.rows[i];
+        let Some(d) = r.digests.iter().find(|d| d.hex == hex) else { return false };
+        ui.compare_result.set_text(&tr_args("compare-match", &[("algo", Arg::from(d.algorithm.name())), ("file", Arg::from(lbf_i18n::ltr(&r.display)))]));
+        ui.compare_result.set_color(Some(TextColor::Ok));
+        self.show_rows();
+        ui.list.select_only(i as i32);
+        self.match_row = Some(i);
+        true
+    }
+
+    fn update_compare(&mut self) {
+        let before = self.match_row.take();
         let ui = self.ui();
         let input = ui.compare.text();
         if input.trim().is_empty() {
             ui.compare_result.set_text("");
             return;
         }
-        let Some(hex) = normalize_hex(&input) else {
+        if normalize_hex(&input).is_none() {
             ui.compare_result.set_text(&tr("compare-invalid"));
             ui.compare_result.set_color(Some(TextColor::Bad));
             return;
-        };
-        for (i, r) in self.rows.iter().enumerate() {
-            if let Some(d) = r.digests.iter().find(|d| d.hex == hex) {
-                ui.compare_result.set_text(&tr_args("compare-match", &[("algo", Arg::from(d.algorithm.name())), ("file", Arg::from(r.display.clone()))]));
-                ui.compare_result.set_color(Some(TextColor::Ok));
-                ui.list.select_only(i as i32);
-                return;
-            }
         }
+        if before.filter(|i| *i < self.rows.len()).is_some_and(|i| self.compare_row(i)) || (0..self.rows.len()).any(|i| self.compare_row(i)) {
+            return;
+        }
+        let ui = self.ui();
         let pending = self.worker.is_some() || self.rows.iter().any(|r| r.digests.is_empty() && matches!(r.status, Status::Queued | Status::Hashing(_)));
         if pending {
             ui.compare_result.set_text(&tr("compare-pending"));
@@ -384,7 +465,7 @@ impl App {
     }
 
     /// Fills the compare box from the clipboard when it holds a plausible hash.
-    fn compare_from_clipboard(&self, w: Win) {
+    fn compare_from_clipboard(&mut self, w: Win) {
         let ui = self.ui();
         if !ui.compare.text().trim().is_empty() {
             return;
@@ -420,7 +501,7 @@ impl App {
             return;
         }
         lbf_win::clipboard::set_text(Some(w.hwnd), &(lines.join("\r\n") + "\r\n"));
-        ui.status.set_text(&tr_args("copied", &[("count", Arg::from(lines.len()))]));
+        ui.status.set_text(&tr_args("copied", &counted(lines.len())));
         ui.status.set_color(None);
     }
 
@@ -461,8 +542,14 @@ impl App {
         let ui = self.ui();
         match std::fs::write(&out, text) {
             Ok(()) => {
-                ui.status.set_text(&tr_args("saved-file", &[("path", Arg::from(out.display().to_string()))]));
-                ui.status.set_color(Some(TextColor::Ok));
+                let mut text = tr_args("saved-file", &[("path", Arg::from(lbf_i18n::ltr(&out.display().to_string())))]);
+                // Files that are not hashed (yet) are missing in it.
+                let without = self.rows.len() - hashed.len();
+                if without > 0 {
+                    text = format!("{text} · {}", tr_args("saved-without", &counted(without)));
+                }
+                ui.status.set_text(&text);
+                ui.status.set_color(Some(if without > 0 { TextColor::Bad } else { TextColor::Ok }));
             }
             Err(e) => dialogs::message(Some(w.hwnd), &e.to_string(), &tr("error"), Icon::Error),
         }
@@ -475,8 +562,9 @@ impl App {
         self.generation += 1;
         self.rows.clear();
         self.queue.clear();
+        (self.unread, self.match_row, self.now, self.dirty) = (0, None, None, false);
         let ui = self.ui();
-        ui.list.clear();
+        ui.list.set_item_count(0);
         ui.progress.show(false);
         ui.status.set_text(&tr("status-ready"));
         ui.status.set_color(Some(TextColor::Muted));
@@ -491,8 +579,9 @@ impl App {
         }
         for i in sel {
             self.rows.remove(i as usize);
-            self.ui().list.delete_row(i);
         }
+        self.show_rows();
+        self.update_compare();
     }
 
     fn save_common(&self) {
@@ -533,9 +622,7 @@ impl App {
             },
             MENU_UPPER => {
                 self.settings.uppercase = !self.settings.uppercase;
-                for i in 0..self.rows.len() {
-                    self.render_row(i);
-                }
+                self.show_rows();
             }
             MENU_LANG_SYS | MENU_LANG_EN | MENU_LANG_FA => {
                 self.common.language = match choice {
@@ -596,7 +683,7 @@ impl Handler for App {
         let more = Ctl::button(w, ID_MORE, &format!("{} ▾", tr("more")));
         let selected = self.algos();
         let algos = Algorithm::ALL.iter().enumerate().map(|(i, a)| (*a, Ctl::checkbox(w, ID_ALGO_BASE + i as u16, a.name(), selected.contains(a)))).collect();
-        let list = ListView::create(w, ID_LIST);
+        let list = ListView::create_virtual(w, ID_LIST);
         let compare_caption = Ctl::label(w, ID_COMPARE_CAPTION, &tr("compare-caption"));
         let compare = Ctl::edit(w, ID_COMPARE, "", EditOpts { mono: true, ..Default::default() });
         compare.set_cue(&tr("compare-cue"));
@@ -690,7 +777,26 @@ impl Handler for App {
             return None;
         }
         match nm.code {
-            NM_CUSTOMDRAW => Some(self.ui().list.custom_draw(lparam, Some(COL_STATUS))),
+            LVN_GETDISPINFOW => {
+                ListView::fill_dispinfo(lparam, |r, c| self.cell(r, c));
+                Some(LRESULT(0))
+            }
+            NM_CUSTOMDRAW => {
+                // SAFETY: NM_CUSTOMDRAW from a list view carries NMLVCUSTOMDRAW.
+                let cd = unsafe { &mut *(lparam.0 as *mut NMLVCUSTOMDRAW) };
+                let stage = cd.nmcd.dwDrawStage;
+                Some(LRESULT(if stage == CDDS_PREPAINT {
+                    CDRF_NOTIFYITEMDRAW as isize
+                } else if stage == CDDS_ITEMPREPAINT {
+                    CDRF_NOTIFYSUBITEMDRAW as isize
+                } else if stage.0 == (CDDS_ITEMPREPAINT.0 | CDDS_SUBITEM.0) {
+                    let status = self.rows.get(cd.nmcd.dwItemSpec).filter(|_| cd.iSubItem == COL_STATUS);
+                    cd.clrText = lbf_ui::theme::color(status.map_or(TextColor::Normal, |r| Self::status_text(&r.status).1));
+                    CDRF_NEWFONT as isize
+                } else {
+                    CDRF_DODEFAULT as isize
+                }))
+            }
             LVN_KEYDOWN => {
                 // SAFETY: LVN_KEYDOWN carries NMLVKEYDOWN.
                 let kd = unsafe { &*(lparam.0 as *const NMLVKEYDOWN) };
@@ -739,6 +845,12 @@ impl Handler for App {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn on_timer(&mut self, _w: Win, id: usize) {
+        if id == TIMER_REDRAW {
+            self.redraw();
         }
     }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 — unreleased
+
+- Fixed: a file that was finished while a message or menu was open stayed at "Hashing…" for good.
+- Fixed: `--create` listed an older version of the checksum file itself, so that a later check always failed.
+- Fixed: checksum files in UTF-16 (PowerShell) and in old encodings (Persian, Cyrillic, Chinese, Japanese) are read.
+- A checksum file without checksums, folders that cannot be read and files missing in a saved checksum file are now reported.
+- Folders with thousands of files: the window opens at once (5,000 files: 2 s → 0.1 s) and they are hashed a third faster.
+
 ## 0.1.0 — 2026-12-28
 
 - First version of LBF Hash.
