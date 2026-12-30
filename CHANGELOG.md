@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 — unreleased
+## 0.1.1 — 2026-12-30
 
 - Fixed: a file that was finished while a message or menu was open stayed at "Hashing…" for good.
 - Fixed: `--create` listed an older version of the checksum file itself, so that a later check always failed.
