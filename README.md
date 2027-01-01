@@ -16,7 +16,7 @@
 |---|---|---|
 | Start → window | ~35 ms | ≤ 50 ms |
 | Idle private memory | ~2.2 MB | ≤ 4 MB |
-| Program size | ~1.0 MB | ≤ 1.5 MB |
+| Program size | ~1.3 MB | ≤ 1.5 MB |
 
 ## Install
 
