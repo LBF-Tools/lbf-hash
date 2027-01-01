@@ -25,6 +25,17 @@
 
 To add the Explorer tab and menu entries: **More… → Add to Explorer**. Remove them the same way, or run `lbfhash --remove-integration`.
 
+## Uninstall
+
+1. If you added it to Explorer: **More… → Remove from Explorer** (or run `lbfhash --remove-integration`). If Windows then says that `lbfhash_shell.dll` is in use, sign out and in again.
+2. Close the program and delete the folder you extracted it to.
+3. To delete your settings and data too, delete `%APPDATA%\LBF\hash` and `%LOCALAPPDATA%\LBF\hash`, as far as they exist.
+
+With a file named `portable` next to the program, its data is in the `data` folder there instead. Preferences shared by all LBF
+tools are in `%APPDATA%\LBF\common.toml`.
+
+[Code signing policy](https://github.com/LBF-Tools/.github/blob/main/CODE_SIGNING.md) · [Privacy](https://github.com/LBF-Tools/.github/blob/main/PRIVACY.md)
+
 ## Keyboard
 
 | Keys | Action |

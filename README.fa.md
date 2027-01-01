@@ -22,6 +22,17 @@
 
 برای افزودن به اکسپلورر: **بیشتر… ← افزودن به اکسپلورر**. حذف آن هم از همان‌جا یا با `lbfhash --remove-integration` انجام می‌شود.
 
+**حذف برنامه:**
+
+1. اگر آن را به اکسپلورر افزوده‌اید: **بیشتر… ← حذف از اکسپلورر** (یا اجرای `lbfhash --remove-integration`). اگر ویندوز گفت `lbfhash_shell.dll` در حال استفاده است، یک بار از حساب ویندوز خارج و دوباره وارد شوید.
+2. برنامه را ببندید و پوشهٔ آن را پاک کنید.
+3. اگر تنظیمات و داده‌ها را هم نمی‌خواهید، `%APPDATA%\LBF\hash` و `%LOCALAPPDATA%\LBF\hash` را (اگر وجود دارند) پاک کنید.
+
+اگر پرونده‌ای به نام `portable` کنار برنامه باشد، داده‌ها در پوشهٔ `data` همان‌جا هستند. تنظیمات مشترک همهٔ ابزارهای LBF در
+`%APPDATA%\LBF\common.toml` است.
+
+[سیاست امضای کد (Code signing policy)](https://github.com/LBF-Tools/.github/blob/main/CODE_SIGNING.md) · [حریم خصوصی](https://github.com/LBF-Tools/.github/blob/main/PRIVACY.md)
+
 پروانه: MIT
 
 </div>
