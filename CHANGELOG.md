@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 — unreleased
+## 0.1.2 — 2027-01-01
 
 - Settings survive a power cut; a damaged settings file is kept as `….toml.broken`; and when another program holds the file at
   the start, it is no longer replaced by the standard settings.
