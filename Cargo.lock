@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "lbf-hash"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lbf-build",
  "lbf-core",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "lbf-hash-shell"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lbf-build",
  "lbf-digest",

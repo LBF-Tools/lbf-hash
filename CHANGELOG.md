@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 — unreleased
+
+- Settings survive a power cut; a damaged settings file is kept as `….toml.broken`; and when another program holds the file at
+  the start, it is no longer replaced by the standard settings.
+- The progress bar is dark in the dark theme.
+
 ## 0.1.1 — 2026-12-30
 
 - Fixed: a file that was finished while a message or menu was open stayed at "Hashing…" for good.
